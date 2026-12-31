@@ -1,0 +1,61 @@
+from machine import Pin, ADC
+import time
+import math
+import ujson
+
+####################################################################################
+
+adc = ADC(Pin(34))
+adc.atten(ADC.ATTN_11DB)
+led = Pin(2, Pin.OUT)
+
+#########################################################################################
+
+def read_emg_volts(samples=5):
+    total = 0
+    for _ in range(samples):
+        total += adc.read()
+        time.sleep_ms(2)
+    avg_raw = total/samples
+    return avg_raw * (3.3 / 4095.0)
+
+######################################################################################
+
+def record_phase(action_name, duration_s, led_state):
+    for n in (5, 4, 3, 2, 1):
+        print(n)
+        led.value(not led.value()) #LED begins to tick during the countdown
+        time.sleep(1)
+    print(f"{action_name} - recording for {duration_s}s...")
+    led.value(led_state)
+    readings = []
+    t_end = time.ticks_add(time.ticks_ms(), duration_s * 1000)
+    while time.ticks_diff(t_end, time.ticks_ms()) > 0:
+        readings.append(read_emg_volts())
+        time.sleep_ms(50)  # ~20 Hz, matches your main loop cadence
+
+    led.value(0)
+    return sum(readings) / len(readings), len(readings)
+
+#####################################################################################
+
+rest_avg, rest_n = record_phase("RELAX", 20, 0)
+tense_avg, tense_n = record_phase("TENSE", 10, 1)
+
+# Midpoint is a clean starting reference; you can multiply by e.g. 0.6 in main.py
+suggested_threshold = rest_avg + 0.5 * (tense_avg - rest_avg)
+
+print(f"Relax avg ({rest_n} samples): {rest_avg:.3f} V")
+print(f"Tense avg ({tense_n} samples): {tense_avg:.3f} V")
+print(f"Suggested threshold: {suggested_threshold:.3f} V")
+
+########################################################################################
+
+calibration = {
+    "rest_avg": rest_avg,
+    "tense_avg": tense_avg,
+    "suggested_threshold": suggested_threshold,
+}
+
+with open("emg_calibration.json", "w") as f:
+    ujson.dump(calibration, f)
