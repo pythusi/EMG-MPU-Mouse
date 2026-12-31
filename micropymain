@@ -1,0 +1,100 @@
+from machine import Pin, SoftI2C, ADC
+import time
+
+# Setup I2C on ESP32 DevKit V1: P22 = SCL (GPIO22), P21 = SDA (GPIO21)
+i2c = SoftI2C(scl=Pin(22), sda=Pin(21), freq=100000)
+MPU_ADDR = 0x68  # Default I2C address for MPU6050 (change to 0x69 if AD0 is HIGH)
+
+# Setup Muscle Sensor (MyoWare ENV) on GPIO34 (ADC1_CH6, 3.3V max)
+adc = ADC(Pin(34))
+adc.atten(ADC.ATTN_11DB)  # Expands range to read up to ~3.3V
+
+# Setup Pause Button on GPIO27 with internal pull-up (connects to GND when pressed)
+pause_button = Pin(27, Pin.IN, Pin.PULL_UP)
+
+# Setup Feedback LED on GPIO2
+led = Pin(2, Pin.OUT)
+
+# Wake up the MPU6050 from sleep mode (and handle 0x68 / 0x69 automatically if needed)
+devices = i2c.scan()
+if MPU_ADDR not in devices and 0x69 in devices:
+    MPU_ADDR = 0x69
+
+i2c.writeto_mem(MPU_ADDR, 0x6B, b"\x00")
+time.sleep_ms(100)
+
+
+def read_raw_data(addr, reg):
+    # Read high and low bytes from the sensor registers
+    high = i2c.readfrom_mem(addr, reg, 1)[0]
+    low = i2c.readfrom_mem(addr, reg + 1, 1)[0]
+    value = (high << 8) | low
+
+    # Handle negative values using two's complement
+    if value >= 0x8000:
+        value -= 0x10000
+    return value
+
+
+# Cursor position and filtering variables
+cursor_pos_x = 0
+cursor_pos_y = 0
+DEADZONE = 1200
+SCALE_FACTOR = 1300
+
+print(f"Motion Mouse script running on MPU6050 ({hex(MPU_ADDR)}). Tilt sensor or flex arm to see data.")
+
+# Main loop to constantly receive and process sensor data
+while True:
+    # Pause button check (connects to GND when pressed, reading 0)
+    if pause_button.value() == 0:
+        print("--- MOUSE PAUSED ---")
+        led.value(0)  # Turn off LED while paused
+        time.sleep(0.1)  # Debounce delay
+        continue
+
+    # Read accelerometer X and Y tilt values
+    accel_x = read_raw_data(MPU_ADDR, 0x3B)
+    accel_y = read_raw_data(MPU_ADDR, 0x3D)
+
+    # Read muscle sensor voltage
+    raw_val = adc.read()
+    voltage = raw_val * (3.3 / 4095.0)
+
+    # Calculate cursor movement offsets based on deadzone
+    move_x = 0
+    move_y = 0
+
+    if abs(accel_x) > DEADZONE:
+        if accel_x > 0:
+            move_x = (accel_x - DEADZONE) // SCALE_FACTOR
+        else:
+            move_x = (accel_x + DEADZONE) // SCALE_FACTOR
+
+    if abs(accel_y) > DEADZONE:
+        if accel_y > 0:
+            move_y = (accel_y - DEADZONE) // SCALE_FACTOR
+        else:
+            move_y = (accel_y + DEADZONE) // SCALE_FACTOR
+
+    # Update virtual cursor coordinates
+    cursor_pos_x += move_x
+    cursor_pos_y += move_y
+
+    # Boundary clamping (keep virtual coordinates within 0 to 1080 limits)
+    cursor_pos_x = max(0, min(1080, cursor_pos_x))
+    cursor_pos_y = max(0, min(1080, cursor_pos_y))
+
+    # Print live telemetry to the shell for verification
+    print(
+        f"Cursor X: {cursor_pos_x} | Cursor Y: {cursor_pos_y} | "
+        f"MoveX: {move_x} | MoveY: {move_y} | Volts: {voltage:.2f}V"
+    )
+
+    # Trigger LED if muscle voltage threshold is met (flex detection)
+    if voltage >= 2:
+        led.value(1)
+    else:
+        led.value(0)
+
+    time.sleep(0.05)  # Polling rate delay
