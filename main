@@ -1,6 +1,7 @@
 from machine import Pin, SoftI2C, ADC
 import time
 import ujson
+click = 'no'
 
 # Setup I2C on ESP32 DevKit V1: P22 = SCL (GPIO22), P21 = SDA (GPIO21)
 i2c = SoftI2C(scl=Pin(22), sda=Pin(21), freq=100000)
@@ -108,16 +109,21 @@ while True:
     cursor_pos_x = max(0, min(1080, cursor_pos_x))
     cursor_pos_y = max(0, min(1080, cursor_pos_y))
 
+    if voltage >= CLICK_THRESHOLD:
+        led.value(1)
+        if click != "yes":
+            print(f"CLICK at {voltage:.3f}V")
+        click = "yes"
+    else:
+        led.value(0)
+        if click == "yes":
+            print(f"RELEASE at {voltage:.3f}V")
+        click = "no"
+
     # Print live telemetry to the shell for verification
     print(
         f"Cursor X: {cursor_pos_x} | Cursor Y: {cursor_pos_y} | "
-        f"MoveX: {move_x} | MoveY: {move_y} | Volts: {voltage:.2f}V"
+        f"MoveX: {move_x} | MoveY: {move_y} | Volts: {voltage:.2f}V ~ {click} "
     )
-
-    # Trigger LED if muscle voltage threshold is met (flex detection)
-    if voltage >= CLICK_THRESHOLD:
-        led.value(1)
-    else:
-        led.value(0)
 
     time.sleep(0.05)  # Polling rate delay
